@@ -10,6 +10,8 @@ class BaseModuleService:
     MODULE = ""
     ENTITY = ""
     LIST_FIELDS: list[str] = []
+    # 不在列表里展示、但需要随记录一起保存的字段（如内部关联主键、工作流游标）。
+    EXTRA_FIELDS: list[str] = []
     REQUIRED_FIELDS: list[str] = []
     STATUS_ORDER: list[str] = []
     ACTION_RULES: dict[str, str] = {}
@@ -28,18 +30,21 @@ class BaseModuleService:
         rows = list(store.rows(self.MODULE))
         for field, expected in (filters or {}).items():
             if field in self.LIST_FIELDS:
-                rows = [
-                    row for row in rows
-                    if expected.casefold() in str(row.get(field, "")).casefold()
-                ]
+                rows = [row for row in rows if self.matches_filter(row, field, expected)]
         if keyword and self.LIST_FIELDS:
-            field = self.LIST_FIELDS[0]
-            rows = [row for row in rows if keyword.casefold() in str(row.get(field, "")).casefold()]
+            needle = keyword.casefold()
+            rows = [
+                row for row in rows
+                if any(needle in str(row.get(field, "")).casefold() for field in self.LIST_FIELDS)
+            ]
         if status:
             rows = [row for row in rows if row.get("status") == status]
         total = len(rows)
         start = (page - 1) * size
         return rows[start:start + size], total
+
+    def matches_filter(self, row: dict[str, Any], field: str, expected: str) -> bool:
+        return expected.casefold() in str(row.get(field, "")).casefold()
 
     def get_entry(self, entry_id: int) -> dict[str, Any] | None:
         return store.find(self.MODULE, entry_id)
@@ -57,36 +62,54 @@ class BaseModuleService:
             return None, missing
         rows = store.rows(self.MODULE)
         entry = {"id": max((int(row.get("id", 0)) for row in rows), default=0) + 1}
-        entry.update({field: values.get(field) for field in self.LIST_FIELDS})
+        entry.update({
+            field: values.get(field)
+            for field in [*self.LIST_FIELDS, *self.EXTRA_FIELDS]
+            if values.get(field) is not None
+        })
         entry["status"] = self.STATUS_ORDER[0]
         entry["pending"] = True
         entry["abnormal"] = False
         rows.append(entry)
         return entry, []
 
-    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+    def run_action(
+        self,
+        entry_id: int,
+        action: str,
+        *,
+        request_id: str | None = None,
+        values: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any] | None, str, dict[str, Any]]:
         with store.edit(self.MODULE):
-            return self._run_action(entry_id, action)
+            return self._run_action(entry_id, action, request_id=request_id, values=values)
 
-    def _run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+    def _run_action(
+        self,
+        entry_id: int,
+        action: str,
+        *,
+        request_id: str | None = None,
+        values: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any] | None, str, dict[str, Any]]:
         entry = store.find(self.MODULE, entry_id)
         if entry is None:
-            return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
+            return None, f"{self.ENTITY} {entry_id} 不存在或已归档", {}
         target = self.ACTION_RULES.get(action)
         if target is None:
-            return None, f"动作「{action}」不属于{self.MODULE}可执行范围"
+            return None, f"动作「{action}」不属于{self.MODULE}可执行范围", {}
         hold = self.ACTION_HOLD
         if hold and action == hold['action']:
             field = hold['match_field']
             if not entry.get(field):
-                return None, f"缺少{field}，无法核验"
+                return None, f"缺少{field}，无法核验", {}
             if any(row.get(field) == entry[field] and row['status'] == hold['source_status']
                    for row in store.rows(hold['source'])):
-                return None, hold['message']
+                return None, hold['message'], {}
         entry["status"] = target
         entry["pending"] = target not in ("已确认", self.STATUS_ORDER[-1])
         entry["abnormal"] = action in self.NEGATIVE_ACTIONS
-        return entry, f"{self.ENTITY}已{action}"
+        return entry, f"{self.ENTITY}已{action}", {}
 
     def domain_snapshot(self) -> dict[str, Any]:
         """返回本模块的状态统计与业务对象，供其他模块读取。"""

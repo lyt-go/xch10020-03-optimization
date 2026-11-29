@@ -19,13 +19,22 @@ class ActionResult(BaseModel):
     ok: bool
     message: str
     entry: dict[str, Any] | None = None
+    request_id: str | None = None
+    outcome: str | None = None
+    receipt: dict[str, Any] | None = None
+    pending_rounds: list[dict[str, Any]] | None = None
+    missing_segments: list[dict[str, Any]] | None = None
+    review: dict[str, Any] | None = None
 
 
 class EntryPayload(BaseModel):
     values: dict[str, Any] = Field(default_factory=dict)
     remark: str | None = None
+    request_id: str | None = None
 
 
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+    request_id: str | None = None
+    values: dict[str, Any] = Field(default_factory=dict)

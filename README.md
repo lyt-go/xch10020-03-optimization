@@ -58,7 +58,7 @@ npm run dev
 | 原位测试 | `in_situ_test` | 测试记录 | 测试编号、测试钻孔、测试类型 |
 | 岩样鉴定 | `rock_sample` | 岩样档案 | 岩样编号、取样钻孔、岩石名称 |
 | 水文观测 | `groundwater_obs` | 水文记录 | 钻孔编号、初见水位、稳定水位 |
-| 钻探日志 | `drilling_log` | 钻探记录 | 钻孔编号、钻进回次、进尺深度 |
+| 钻探日志 | `drilling_log` | 钻探记录 | 所属项目、钻孔编号、钻进回次、进尺深度 |
 | 测绘布点 | `survey_point` | 测点档案 | 测点编号、所属项目、坐标X |
 | 剖面图编绘 | `profile_section` | 剖面资料 | 剖面编号、所属项目、剖面起点 |
 | 承载力分析 | `bearing_capacity` | 分析结果 | 分析对象、持力层深度、承载力特征值 |
@@ -75,3 +75,36 @@ npm run dev
 - 各模块的校验和状态流转位于对应的服务文件中。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## 钻探日志审阅与终孔核验
+
+钻探日志按**所属项目 + 钻孔编号**定位，不能只凭孔号猜测；`钻进回次` 按整数
+精确匹配，筛选回次 1 不会命中回次 10。
+
+- `GET /api/drilling_log?所属项目=…&钻孔编号=…&钻进回次=…`：筛选；只给孔号但跨项目
+  重号时，每行返回 `所属项目` 以便区分。
+- `POST /api/drilling_log/review-sessions?project=…&number=…&size=1`：按孔打开
+  审阅清单，`size` 控制每页条数（默认一条一页）。
+- `GET /api/drilling_log/review-sessions/{id}?page=&size=`：翻页查看待审回次；
+  会话打开后才受理的补交回次放在 `过程中补交`，不会混进技术员正在看的页。
+- `POST /api/drilling_log/review-sessions/{id}/selections`：`values.回次` 为要勾选
+  的回次（`mode` 支持 `add/remove/replace`）。
+- `GET /api/drilling_log/review-queue/selected?project=…&number=…&rounds=1&rounds=2`：
+  按已选回次回查，跨分页也能取回当时勾选的日志。
+- `POST /api/drilling_log/review-sessions/{id}/confirm`：确认审阅清单，生成**只覆盖
+  实际勾选范围**的回执，回执里用 `当时已有` / `过程中补交` 区分来源，`未纳入补交`
+  列出本次没有覆盖的迟到回次。
+- `POST /api/borehole_record/{id}/actions`（`确认终孔`）：跨模块对照有效回执与
+  实际回次。未审回次（`pending_rounds`，含编号与进尺）和孔深范围内的缺段
+  （`missing_segments`）保留待处理，孔档停在 `钻进中`；带同一 `request_id`
+  重投可取回原受理结果。回执被退回补充、或补交在终孔受理后到达，都必须重新
+  核验，不能只凭补交前的回执生效。未审回次与缺段全部核销后，孔档才进入 `已终孔`，
+  之后才允许执行封孔。
+
+回归测试（不依赖 pytest/httpx）：
+
+```bash
+cd backend
+.venv/bin/python tests/test_drilling_review.py
+.venv/bin/python tests/test_drilling_race.py   # 终孔核验与迟到补交并发
+```
